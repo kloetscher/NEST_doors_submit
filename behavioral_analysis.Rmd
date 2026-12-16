@@ -1046,10 +1046,10 @@ rev_cue_only <- sr_merge.recode_opt %>%
   summarise(opt_response = mean(Opt_resp, na.rm = TRUE), .groups = "drop")
 
 rev_learn_model_lmer <- lmerTest::lmer(opt_response ~ Group * Phase * CuePres + (1 | Subject), data = rev_cue_only)
-rev_learn_model_lme <- lme(opt_response ~ Group * Phase * CuePres, random = ~1|Subject, data = rev_cue_only)
+rev_learn_model_lme <- lme(opt_response ~ , PhGroup * Phase * CuePres, random = ~1|Subject, data = rev_cue_only)
 
 anova(rev_learn_model_lmer)
-emmeans(rev_learn_model_lme, pairwise ~ Phase|Group)
+emmeans(rev_learn_model_lmer, pairwise ~ Phase|Group)
 ```
 
 # Nonfig: Setup PCL score correlations: PCL x behavior/Model params/ brain (beta)
@@ -1187,10 +1187,12 @@ input_model_data_block_rev_new <- sr_merge.recode_opt %>%
   dplyr::filter(Phase == 2) %>%
   dplyr::filter(CueInfo %in% c("no_change","rev")) %>%
   group_by(Phase, Subject, Group, CueInfo, CuePres) %>%
+  #group_by(Phase, Subject, Group, CueInfo, Block) %>%
   summarise(orig_response = mean(orig_response, na.rm=T))
 
 input_model_data_block_recscale <- input_model_data_block_rev_new
 input_model_data_block_recscale$CuePres_s <- as.numeric(scale(input_model_data_block_recscale$CuePres))
+#input_model_data_block_recscale$Block_s <- as.numeric(scale(input_model_data_block_recscale$Block))
 
 # rev lme model version 1
 rev_block_model_lmer_covar_1 <- lmerTest::lmer(orig_response ~ Group * CueInfo * CuePres_s + (1 + CueInfo + CuePres_s | Subject),
@@ -1200,9 +1202,94 @@ anova(rev_block_model_lmer_covar_1)
 emtrends(rev_block_model_lmer_covar_1, pairwise ~ Group | CueInfo, var = "CuePres_s")
 emmeans(rev_block_model_lmer_covar_1, pairwise ~ Group | CueInfo)
 
-
+# rev lme model version 1 (Block version)
+rev_block_model_lmer_covar_1_block <- lmerTest::lmer(orig_response ~ Group * CueInfo * Block_s +
+                                                       (1 + CueInfo + Block_s | Subject), 
+                                                     data = input_model_data_block_recscale)
+anova(rev_block_model_lmer_covar_1_block)
 
 ```
+
+## RR effect sizes
+```{r}
+eta_squared(rev_block_model_lmer_covar_1, partial = TRUE, ci = 0.95)
+#eta_squared(rev_block_model_lmer_covar_1_block, partial = TRUE, ci = 0.95)
+
+
+m <- rev_block_model_lmer_covar_1
+
+# SD used to standardize: random-intercept variance + residual variance
+vc <- as.data.frame(VarCorr(m))
+sd_total <- sqrt(vc$vcov[vc$grp == "Subject" & vc$var1 == "(Intercept)" & is.na(vc$var2)] +
+                sigma(m)^2)
+
+n_subj <- length(unique(input_model_data_block_recscale$Subject))
+
+emm <- emmeans(m, ~ Group | CueInfo)
+eff_size(emm, sigma = sd_total, edf = n_subj - 2)
+emmeans(m, ~ Group | CueInfo)
+```
+
+## RR effect sizes 2
+```{r}
+slopes_rev <- emtrends(rev_block_model_lmer_covar_1, ~ Group | CueInfo, var = "CuePres_s")
+test(slopes_rev)    # each group's slope, with t and p vs. zero
+pairs(slopes_rev)   # TC − PTSD slope difference within each CueInfo, with p
+
+sd_cuepres <- sd(input_model_data_block_recscale$CuePres)
+n_pres     <- diff(range(input_model_data_block_recscale$CuePres))
+
+summary(slopes_rev) %>%
+  as.data.frame() %>%
+  mutate(b_per_pres  = CuePres_s.trend / sd_cuepres,
+         b_per_phase = b_per_pres * n_pres)
+
+#vc <- as.data.frame(VarCorr(rev_block_model_lmer_covar_1))
+#sd_slope <- vc$sdcor[vc$grp == "Subject" & vc$var1 == "CuePres_s" & is.na(vc$var2)]
+
+#diff_rev <- summary(pairs(slopes_rev)) %>%
+#  as.data.frame() %>%
+#  filter(CueInfo == "rev") %>%
+#  pull(estimate)
+
+#d_slope <- diff_rev / sd_slope
+#d_slope
+
+# get % change from bs
+sd_cuepres <- sd(input_model_data_block_recscale$CuePres)
+n_pres     <- diff(range(input_model_data_block_recscale$CuePres))
+
+# Each group's change across the reversal phase, in percentage points
+summary(slopes_rev) %>%
+  as.data.frame() %>%
+  mutate(b_per_pres  = CuePres_s.trend / sd_cuepres,
+         b_lo        = asymp.LCL / sd_cuepres,
+         b_hi        = asymp.UCL / sd_cuepres,
+         pp_phase    = b_per_pres * n_pres * 100,
+         pp_phase_lo = b_lo * n_pres * 100,
+         pp_phase_hi = b_hi * n_pres * 100) %>%
+  select(Group, CueInfo, b_per_pres, b_lo, b_hi, pp_phase, pp_phase_lo, pp_phase_hi)
+```
+
+## RR effect sizes 3
+```{r}
+# 1. Each participant's slope for reversed stimuli (and unchanged, for the specificity version)
+subj_slopes <- input_model_data_block_recscale %>%
+  group_by(Subject, Group, CueInfo) %>%
+  summarise(slope = coef(lm(orig_response ~ CuePres))[2], .groups = "drop") %>%
+  tidyr::pivot_wider(names_from = CueInfo, values_from = slope,
+                     names_prefix = "slope_") %>%
+  mutate(Group = factor(Group, levels = c("TC", "PTSD")),
+         slope_diff = slope_rev - slope_no_change)
+
+# 2. Cohen's d for the group difference in reversal slopes
+effectsize::cohens_d(slope_rev ~ Group, data = subj_slopes)
+
+# Cohen's d for the reversal-specific difference (rev slope minus no_change slope),
+# which corresponds to the Group × CueInfo × CuePres interaction
+effectsize::cohens_d(slope_diff ~ Group, data = subj_slopes)
+```
+
 
 ## RR Devaluation with stim typeas covar
 ```{r}
@@ -1212,7 +1299,21 @@ trial_data_ptsd <- sr_merge.recode_opt %>%
          CueInfo %in% c("no_change","deval"), !Subject %in% c("7015", "7021")) %>%
   left_join(self_report %>% select(Subject, PCL_score), by = "Subject")
 
-deval_pcl_ptsd_rs <- lmerTest::lmer(orig_response ~ PCL_score * CueInfo + (1 + CueInfo | Subject),
+# v1
+deval_pcl_ptsd_rs <- lmerTest::lmer(orig_response ~ PCL_score * CueInfo + (1 + CueInfo + CuePres | Subject),
+                                    data = trial_data_ptsd)
+anova(deval_pcl_ptsd_rs)
+test(emtrends(deval_pcl_ptsd_rs, var = "PCL_score", pairwise ~ CueInfo))
+
+# v2
+trial_data_ptsd <- sr_merge.recode_opt %>% 
+  filter(Study == study_include, Phase == 3, Block == 2, Group == "PTSD",
+         CueInfo %in% c("no_change","deval"), !Subject %in% c("7015", "7021")) %>%
+  left_join(self_report %>% select(Subject, PCL_score), by = "Subject") %>%
+  mutate(CuePres_s = as.numeric(scale(CuePres)))
+
+deval_pcl_ptsd_rs <- lmerTest::lmer(orig_response ~ PCL_score * CuePres_s * CueInfo +
+                                      (1 + CuePres_s + CueInfo | Subject),
                                     data = trial_data_ptsd)
 anova(deval_pcl_ptsd_rs)
 test(emtrends(deval_pcl_ptsd_rs, var = "PCL_score", pairwise ~ CueInfo))
@@ -1261,8 +1362,11 @@ input_model_data_block_recscale <- input_model_data_block_rev
 input_model_data_block_recscale$CuePres_s <- as.numeric(scale(input_model_data_block_recscale$CuePres))
 
 # rev lme model version 1
-rev_block_model_lmer_covar_1 <- lmerTest::lmer(orig_response ~ Group * CueInfo * CuePres_s + (1 + CuePres_s | Subject),
+rev_block_model_lmer_covar_1 <- lmerTest::lmer(orig_response ~ Group * CueInfo * CuePres_s + (1 + CueInfo + CuePres_s | Subject),
   data = input_model_data_block_recscale)
+#rev_block_model_lmer_covar_1 <- lmerTest::lmer(orig_response ~ Group * CueInfo * CuePres_s + 
+#                                                 (1 + CueInfo + CuePres_s | Subject),
+#                                               data = input_model_data_block_recscale)
 anova(rev_block_model_lmer_covar_1)
 
 emtrends(rev_block_model_lmer_covar_1, pairwise ~ Group | CueInfo, var = "CuePres_s")
@@ -1311,30 +1415,33 @@ input_model_data_block_rev_slope <- input_model_data_block_rev %>%
   ungroup() %>%
   left_join(learn_slope_dat, by = "Subject")
 
-# Check that no subject is missing a learning slope
-sum(is.na(input_model_data_block_rev_slope$learn_slope))
-
 # rescale cuepres
 input_model_data_block_rev_slope$CuePres_s <- as.numeric(scale(input_model_data_block_rev_slope$CuePres))
 
 # Model 1: learning slope as a main-effect covariate
-rev_block_model_learn_lmer <- lmerTest::lmer(
-  orig_response ~ Group * CueInfo * CuePres_s + learn_slope + (1 | Subject),
-  data = input_model_data_block_rev_slope)
-anova(rev_block_model_learn_lmer)
+#rev_block_model_learn_lmer <- lmerTest::lmer(
+#  orig_response ~ Group * CueInfo * CuePres_s + learn_slope + (1 | Subject),
+#  data = input_model_data_block_rev_slope)
+#anova(rev_block_model_learn_lmer)
 
 # Model 2: learning slope as a main-effect covariate, with random slopes
-rev_block_model_learn_lmer_slopes <- lmerTest::lmer(
-  orig_response ~ Group * CueInfo * CuePres_s + learn_slope + (1 + CuePres_s | Subject),
-  data = input_model_data_block_rev_slope)
-anova(rev_block_model_learn_lmer_slopes)
+#rev_block_model_learn_lmer_slopes <- lmerTest::lmer(
+#  orig_response ~ Group * CueInfo * CuePres_s + learn_slope + (1 + CuePres_s | Subject),
+#  data = input_model_data_block_rev_slope)
+#anova(rev_block_model_learn_lmer_slopes)
+
+# Model 3: learning slope as a main-effect covariate, with both random slopers
+rev_block_model_lmer_both_slopes <- lmerTest::lmer(orig_response ~ Group * CueInfo * CuePres_s 
+                                                   + learn_slope + (1 + CueInfo + CuePres_s | Subject),
+                                               data = input_model_data_block_rev_slope)
+anova(rev_block_model_lmer_both_slopes)
 
 ###################################################################
 
 # ---- Overall learning performance as covariate ---- #
 learn_overall_cov <- sr_merge.recode_opt %>%
   dplyr::filter(Study == study_include, Phase == 1) %>%
-  dplyr::filter(Block > 5) %>%
+  #dplyr::filter(Block > 5) %>%
   group_by(Subject) %>%
   summarise(learn_opt = mean(orig_response, na.rm = TRUE), .groups = "drop")
 
@@ -1342,23 +1449,26 @@ input_model_data_block_rev_learnopt <- input_model_data_block_rev %>%
   ungroup() %>%
   left_join(learn_overall_cov, by = "Subject")
 
-# Check that no subject is missing the covariate
-sum(is.na(input_model_data_block_rev_learnopt$learn_opt))
-
 # rescale cuepres
 input_model_data_block_rev_learnopt$CuePres_s <- as.numeric(scale(input_model_data_block_rev_learnopt$CuePres))
 
 # Model 1: opt resp as main-effect covariate
-rev_block_model_learnopt_lmer <- lmerTest::lmer(
-  orig_response ~ Group * CueInfo * CuePres_s + learn_opt + (1 | Subject),
-  data = input_model_data_block_rev_learnopt)
-anova(rev_block_model_learnopt_lmer)
+#rev_block_model_learnopt_lmer <- lmerTest::lmer(
+#  orig_response ~ Group * CueInfo * CuePres_s + learn_opt + (1 | Subject),
+#  data = input_model_data_block_rev_learnopt)
+#anova(rev_block_model_learnopt_lmer)
 
 # Model 2: opt respe as a main-effect covariate, with random slopes
-rev_block_model_learnopt_lmer_slopes <- lmerTest::lmer(
-  orig_response ~ Group * CueInfo * CuePres_s + learn_opt + (1 + CuePres_s | Subject),
-  data = input_model_data_block_rev_learnopt)
-anova(rev_block_model_learnopt_lmer_slopes)
+#rev_block_model_learnopt_lmer_slopes <- lmerTest::lmer(
+#  orig_response ~ Group * CueInfo * CuePres_s + learn_opt + (1 + CuePres_s | Subject),
+#  data = input_model_data_block_rev_learnopt)
+#anova(rev_block_model_learnopt_lmer_slopes)
+
+# Model 3: learning slope as a main-effect covariate, with both random slopers
+rev_block_model_lmer_both_slopes_2 <- lmerTest::lmer(orig_response ~ Group * CueInfo * CuePres_s 
+                                                   + learn_opt + (1 + CueInfo + CuePres_s | Subject),
+                                               data = input_model_data_block_rev_learnopt)
+anova(rev_block_model_lmer_both_slopes_2)
 
 emtrends(rev_block_model_learnopt_lmer_slopes, pairwise ~ Group | CueInfo, var = "CuePres_s")
 emmeans(rev_block_model_learnopt_lmer_slopes, pairwise ~ Group | CueInfo)
@@ -1398,14 +1508,63 @@ deval_pcl_ls_tc <- lmerTest::lmer(avg_orig_response ~ PCL_score * CueInfo + lear
 anova(deval_pcl_ls_tc)
 ```
 
+## RR learn covar in rev/deval PLOTS
+```{r}
+
+# ---- Per-subject remapping performance (reversed stimuli) + learning slope ---- #
+learn_rev_dat <- input_model_data_block_rev_slope %>%
+  dplyr::filter(CueInfo == "rev") %>%
+  group_by(Subject, Group) %>%
+  summarise(rev_orig_resp = mean(orig_response, na.rm = TRUE),
+            learn_slope   = first(learn_slope), .groups = "drop") %>%
+  mutate(Group = factor(Group, levels = c("TC", "PTSD")))
+
+# ---- R^2 and p per group ---- #
+learn_rev_stats <- learn_rev_dat %>%
+  group_by(Group) %>%
+  summarise({
+    s <- summary(lm(rev_orig_resp ~ learn_slope))
+    data.frame(r2 = s$r.squared, p = coef(s)[2, 4])
+  }, .groups = "drop") %>%
+  mutate(label = sprintf("%s: R² = %.2f, p = %.3f", Group, r2, p),
+         vjust = ifelse(Group == "TC", 1.5, 3.2))
+
+# ---- Plot ---- #
+learn_rev_plot <- ggplot(learn_rev_dat,
+                         aes(x = learn_slope, y = rev_orig_resp,
+                             color = Group, fill = Group, shape = Group)) +
+  geom_point(size = 1.5, alpha = 0.8) +
+  geom_smooth(method = "lm", se = TRUE, alpha = 0.2, linewidth = 0.5) +
+  geom_text(data = learn_rev_stats,
+            aes(x = Inf, y = Inf, label = label, vjust = vjust, color = Group),
+            hjust = 1.05, size = 2.2, inherit.aes = FALSE) +
+  scale_shape_manual(values = c("TC" = 1, "PTSD" = 16)) +
+  scale_color_manual(values = c("TC" = tc_col_light, "PTSD" = ptsd_col)) +
+  scale_fill_manual(values  = c("TC" = tc_col_light, "PTSD" = ptsd_col)) +
+  scale_y_continuous(labels = scales::percent) +
+  theme_classic(base_size = axes_tick_size) +
+  theme(axis.title = element_text(size = axes_labels_size),
+        axis.text  = element_text(size = axes_tick_size),
+        legend.position = "none") +
+  labs(x = "Learning slope (Phase 1)",
+       y = "Persistent responding\n(reversed stimuli)")
+
+print(learn_rev_plot)
+
+
+
+
+```
+
+
 ## RR (1.4) PCL x Group tests
 ```{r}
 # Learning
-#pcl_group_model <- lm(opt_resp_learn ~ PCL_score * Group, data = behav_vars_summary_join)
-#anova(pcl_group_model)
-
-pcl_group_model <- lm(opt_resp_learn ~ PCL_score, data = behav_vars_summary_join)
+pcl_group_model <- lm(opt_resp_learn ~ PCL_score * Group, data = behav_vars_summary_join)
 anova(pcl_group_model)
+
+#pcl_group_model <- lm(opt_resp_learn ~ PCL_score, data = behav_vars_summary_join)
+#anova(pcl_group_model)
 
 # Devaluation
 plot_data_stats_all <- sr_merge.recode_opt %>% 
@@ -1428,7 +1587,7 @@ anova(awin_pcl_group_model)
 emtrends(awin_pcl_group_model, pairwise ~ Group, var = "PCL_score")
 ```
 
-## RR (3.12) PCL interval checks 
+## RR (3.12) PCL (delay) interval checks 
 ```{r}
 # Learning
 plot_df_gap <- behav_vars_summary_join %>%
@@ -1523,7 +1682,7 @@ input_model_data_block_rev <- sr_merge.recode_opt %>%
 # Edu as covariate
 rev_block_model_lmer_covar_1_edu <- lmerTest::lmer(orig_response ~ Group * CueInfo * CuePres_s + 
                                                    demo_edu + 
-                                                   (1 + CuePres_s | Subject),
+                                                   (1 + CuePres_s + Cueinfo | Subject),
                                                    data = input_model_data_block_recscale)
 anova(rev_block_model_lmer_covar_1_edu)
 
@@ -1554,6 +1713,7 @@ deval_pcl_ls_ptsd_edu_only <- lmerTest::lmer(avg_orig_response ~ demo_edu + (1 |
 anova(deval_pcl_ls_ptsd_edu_only)
 #test(emtrends(deval_pcl_ls_ptsd, var = "PCL_score", pairwise ~ CueInfo))
 ```
+
 ## RR many many covariates
 ```{r}
 # ---- Learning ---- #
@@ -1690,6 +1850,21 @@ sev_table
 drug_table
 ```
 
+## RR chisq on severity
+```{r}
+# ---- Per-row tests: each severity row vs. rest, by group ---- #
+n_grp <- table(grp)   # total N per group (denominators)
+
+row_tests <- t(apply(sev_table, 1, function(x) {
+  m <- rbind(x, n_grp - x)   # row 1: in category; row 2: not in category
+  c(TC       = x[["TC"]],
+    PTSD     = x[["PTSD"]],
+    chisq_p  = suppressWarnings(chisq.test(m)$p.value),
+    fisher_p = fisher.test(m)$p.value)
+}))
+row_tests
+```
+
 
 ## RR AUD/SUD: write covars table
 ```{r}
@@ -1713,22 +1888,24 @@ scid_covs <- nest_scid_ss[, c("Subject", "aud_ord", "sud_ord", "aud3", "sud3")]
 
 ## RR SCID and PCL distributions
 ```{r}
-# ---- Histogram: PCL score by group ---- #
+# ---- Violin: PCL score by group ---- #
 plot_df_pcl <- behav_vars_summary_join %>%
   select(Subject, Group, PCL_score) %>%
-  filter(!is.na(PCL_score))
+  filter(!is.na(PCL_score)) %>%
+  mutate(Group = factor(Group, levels = c("TC", "PTSD")))
 
-p_hist_pcl <- ggplot(plot_df_pcl, aes(x = PCL_score)) +
-  geom_histogram(data = plot_df_pcl %>% filter(Group == "PTSD"),
-                 binwidth = 5, fill = "#1A1A1A", alpha = 0.5, color = "black", size = 0.3) +
-  geom_histogram(data = plot_df_pcl %>% filter(Group == "TC"),
-                 binwidth = 5, fill = "#CCCCCC", alpha = 0.5, color = "black", size = 0.3) +
+p_violin_pcl <- ggplot(plot_df_pcl, aes(x = Group, y = PCL_score, fill = Group)) +
+  geom_violin(alpha = 0.5, color = "black", linewidth = 0.3) +
+  geom_boxplot(width = 0.1, fill = "white", color = "black",
+               linewidth = 0.3, outlier.shape = NA) +
+  scale_fill_manual(values = c("TC" = "#CCCCCC", "PTSD" = "#1A1A1A")) +
   theme_classic(base_size = axes_tick_size) +
   theme(axis.title = element_text(size = axes_labels_size),
-        axis.text  = element_text(size = axes_tick_size)) +
-  labs(x = "PCL Score", y = "Count")
-print(p_hist_pcl)
-ggsave("hist_pcl.pdf", p_hist_pcl, width = 7.5, height = 5, units = "cm")
+        axis.text  = element_text(size = axes_tick_size),
+        legend.position = "none") +
+  labs(x = NULL, y = "PCL Score")
+print(p_violin_pcl)
+#ggsave("violin_pcl.pdf", p_violin_pcl, width = 7.5, height = 5, units = "cm")
 
 # ---- Histogram: SCID PTSD symptoms (B-E) by group ---- #
 plot_df_scid <- behav_vars_summary_join %>%
@@ -2211,8 +2388,8 @@ betas_optnonopt_out_processed <- betas_optnonopt_out %>%
 
 # stats
 betas_putam_optnonopt_out <- betas_optnonopt_out_processed %>%
-  filter(pe %in% c(1,2,4)) %>%
-  #filter(pe %in% c(1,2)) %>%
+  #filter(pe %in% c(1,2,4)) %>%
+  filter(pe %in% c(1,2)) %>%
   mutate(pe = factor(pe)) %>%
   #filter(pe %in% c(1,2)) %>%
   filter(roi == "putam") %>%
@@ -2360,13 +2537,22 @@ summary(ev_collin[, c("r_opt_outcome", "r_nonopt_outcome", "vif_opt", "vif_nonop
 
 # RR maybe include?
 ```{r}
+pre_hist <- sr_merge.recode_opt %>%
+  filter(Phase == 1, CueInfo == "rev") %>%
+  group_by(Subject, Group, Cue) %>%
+  summarise(
+    n_exec = sum(Opt_resp == 1),
+    p_rew  = mean(Accuracy[Opt_resp == 1]),
+    .groups = "drop"
+  )
+
 pre_hist <- pre_hist %>%
   mutate(n_exec_z = as.numeric(scale(n_exec)),
          p_rew_z  = as.numeric(scale(p_rew)))
 
 post_rev <- sr_merge.recode_opt %>%
   filter(Phase == 2, CueInfo == "rev") %>%
-  mutate(chose_old = 1 - Opt_resp) %>%
+  mutate(chose_old = orig_response) %>%
   left_join(pre_hist %>% select(Subject, Cue, n_exec_z, p_rew_z),
             by = c("Subject", "Cue")) %>%
   mutate(post_trial_c = as.numeric(scale(CuePres, scale = FALSE)),
@@ -2385,13 +2571,13 @@ post_rev_blk <- post_rev %>%
   summarise(prop_old = mean(chose_old), .groups = "drop") %>%
   mutate(Block_c = as.numeric(scale(Block, scale = FALSE)))
 
-m_sr_lmer <- lmerTest::lmer(prop_old ~ Group * Block_c * n_exec_z +
+m_sr_lmer <- lmerTest::lmer(prop_old ~ Group * Block_c * n_exec_z * p_rew_z +
                               (1 + Block_c | Subject),
                             data = post_rev_blk)
 anova(m_sr_lmer)
 
-emtrends(m_sr_lmer, ~ Group, var = "n_exec_z")
-emtrends(m_sr_lmer, ~ Group, var = "p_rew_z")
+test(emtrends(m_sr_lmer, ~ Group, var = "n_exec_z"))
+test(emtrends(m_sr_lmer, ~ Group, var = "p_rew_z"))
 ```
 
 ## RR maybe include? stats
@@ -2474,7 +2660,85 @@ deval_pcl_ptsd_remapcov <- lmerTest::lmer(avg_orig_response ~ PCL_score * CueInf
                                             (1 | Subject),
                                           data = deval_data_ptsd_remapcov)
 anova(deval_pcl_ptsd_remapcov)
-test(emtrends(deval_pcl_ptsd_remapcov, var = "PCL_score", pairwise ~ CueInfo))
+emtrends(deval_pcl_ptsd_remapcov, var = "PCL_score", pairwise ~ CueInfo)
+```
+
+## RR remapping and deval fig
+```{r}
+# ---- Habit indices ---- #
+rev_habit <- sr_merge.recode_opt %>%
+  filter(Study == study_include, Phase == 2, CueInfo %in% c("no_change", "rev"),
+         !Subject %in% c("7015", "7021")) %>%
+  group_by(Group, Subject, CueInfo) %>%
+  summarise(orig_response = mean(orig_response, na.rm = TRUE), .groups = "drop") %>%
+  tidyr::pivot_wider(names_from = CueInfo, values_from = orig_response) %>%
+  mutate(rev.habit_idx = 1 - (no_change - rev))
+
+dev_habit <- sr_merge.recode_opt %>%
+  filter(Study == study_include, Phase == 3, Block == 2, CueInfo %in% c("no_change", "deval"),
+         !Subject %in% c("7015", "7021")) %>%
+  group_by(Group, Subject, CueInfo) %>%
+  summarise(orig_response = mean(orig_response, na.rm = TRUE), .groups = "drop") %>%
+  tidyr::pivot_wider(names_from = CueInfo, values_from = orig_response) %>%
+  mutate(dev.habit_idx = 1 - (no_change - deval))
+
+habit_comb <- rev_habit %>%
+  select(Group, Subject, rev.habit_idx) %>%
+  inner_join(dev_habit %>% select(Group, Subject, dev.habit_idx),
+             by = c("Group", "Subject")) %>%
+  mutate(Group = factor(Group, levels = c("TC", "PTSD")))
+
+# ---- Stats for annotation ---- #
+m_habit <- lm(dev.habit_idx ~ rev.habit_idx, data = habit_comb)
+habit_r  <- cor(habit_comb$rev.habit_idx, habit_comb$dev.habit_idx)
+habit_r2 <- summary(m_habit)$r.squared
+habit_p  <- summary(m_habit)$coefficients["rev.habit_idx", "Pr(>|t|)"]
+
+habit_label <- sprintf("r = %.2f, R\u00b2 = %.2f, p %s",
+                       habit_r, habit_r2,
+                       ifelse(habit_p < .001, "< .001", sprintf("= %.3f", habit_p)))
+
+# ---- Plot ---- #
+p_habit_comb <- ggplot(habit_comb, aes(x = rev.habit_idx, y = dev.habit_idx)) +
+  geom_smooth(method = "lm", se = TRUE, color = "black", fill = "grey80", size = 0.5) +
+  geom_point(aes(fill = Group), shape = 21, color = "black", size = 1.5, alpha = 0.8) +
+  scale_fill_manual(values = group_fill) +
+  annotate("text", x = -Inf, y = Inf, label = habit_label,
+           hjust = -0.1, vjust = 1.5, size = 3.5) +
+  theme_classic(base_size = axes_tick_size) +
+  theme(axis.title = element_text(size = axes_labels_size),
+        axis.text  = element_text(size = axes_tick_size)) +
+  labs(x = "Habit index (Remapping)", y = "Habit index (Devaluation)")
+print(p_habit_comb)
+#ggsave("habit_comb.pdf",p_habit_comb, width = 8, height = 5, units = "cm")
+```
+
+## RR lose-shift
+```{r} 
+# ---- Lose-shift: learning phase ---- #
+loseshift_trials <- sr_merge.recode_opt %>%
+  filter(Study == study_include, Phase == 1, !Subject %in% c("7015", "7021")) %>%
+  arrange(Subject, CueInfo, CuePres) %>%
+  group_by(Subject, CueInfo) %>%
+  mutate(prev_acc  = lag(Accuracy),
+         prev_resp = lag(Opt_resp),
+         shift     = as.integer(Opt_resp != prev_resp)) %>%
+  ungroup() %>%
+  filter(!is.na(prev_acc), prev_acc == 0)      # trials following a nonrewarded presentation of the same cue
+
+loseshift_subj <- loseshift_trials %>%
+  group_by(Group, Subject) %>%
+  summarise(lose_shift = mean(shift, na.rm = TRUE), .groups = "drop") %>%
+  mutate(Group = factor(Group, levels = c("TC", "PTSD")))
+
+# Group comparison (Welch t-test)
+t.test(lose_shift ~ Group, data = loseshift_subj)
+effectsize::cohens_d(lose_shift ~ Group, data = loseshift_subj)
+
+# Descriptives
+loseshift_subj %>%
+  group_by(Group) %>%
+  summarise(n = n(), mean = mean(lose_shift), se = sd(lose_shift) / sqrt(n()), .groups = "drop")
 ```
 
 ## archive: RR AUD and SUD: Learn (R1.3)
@@ -2583,14 +2847,19 @@ for (b in seq_along(beta_vars)) {
 # ---- Stats ---- #
 betas_putam <- betas %>%
   filter(roi == "putam") %>%
+  #filter(run=="learn_2") %>%
+  #filter(roi == "caud") %>%
   mutate(pe = factor(pe)) %>%
+  #filter(run %in% c("learn_2"))
+  #filter(run %in% c("learn_1"))
   filter(run %in% c("learn_1","learn_2"))
 
-model_betas_putam_lmer <- lmerTest::lmer(mean_beta ~  Group + run + pe + (1 | Subject), data = betas_putam)
+model_betas_putam_lmer <- lmerTest::lmer(mean_beta ~  Group + pe + (1 | Subject), data = betas_putam)
+#model_betas_putam_lmer <- lmerTest::lmer(mean_beta ~  Group + run + pe + (1 | Subject), data = betas_putam)
 model_betas_putam_lme <- lme(mean_beta ~  Group * run * pe, random=~1|Subject, data = betas_putam)
 
 anova(model_betas_putam_lmer)
-emmeans(model_betas_putam_lme, pairwise ~ Group)
+emmeans(model_betas_putam_lmer, pairwise ~ Group)
 emmeans(model_betas_putam_lmer, pairwise ~ pe)
 #emmeans(model_betas_putam_lme, pairwise ~ run)
 #emmeans(model_betas_putam_lme, pairwise ~ run|Group)
@@ -2618,8 +2887,21 @@ anova(model_betas_putam_lmer_tc)
 #anova(model_betas_putam_lme_tc)
 ```
 
+## RR beta stats interaction test
+```{r}
+#betas_putam_learn2 <- betas_putam %>%
+#  filter(run=="learn_2")
+
+model_betas_putam_lmer_itx <- lmerTest::lmer(mean_beta ~  Group * pe * run + (1 | Subject), data = betas_putam)
+anova(model_betas_putam_lmer_itx)
+
+emmeans(model_betas_putam_lmer_itx_l2, pairwise ~ Group | pe)
+
+```
+
 ## RR negative pe driving effects1?
 ```{r}
+
 model_betas_putam_lmer_itx <- lmerTest::lmer(mean_beta ~  Group * run * pe + (1 | Subject), data = betas_putam)
 anova(model_betas_putam_lmer_itx)
 
@@ -2677,7 +2959,97 @@ p_putam_pe1_l2 <- ggplot(betas_putam_pe1_l2,
   labs(x = "Response type", y = "Putamen response (Late Learning)")
 print(p_putam_pe1_l2)
 
-ggsave("supp_fig3A_only_opt.pdf",p_putam_pe1_l2, width = 5, height = 5, units = "cm")
+#ggsave("supp_fig3A_only_opt.pdf",p_putam_pe1_l2, width = 5, height = 5, units = "cm")
+```
+
+## RR putamen increase over time?
+```{r}
+# ---- Putamen difference scores (Late - Early) ---- #
+putam_change <- betas %>%
+  filter(roi == "putam", run %in% c("learn_1", "learn_2")) %>%
+  group_by(Subject, Group, run) %>%
+  summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  tidyr::pivot_wider(names_from = run, values_from = mean_beta) %>%
+  #mutate(change = learn_2 - learn_1,
+  #       Group  = factor(Group, levels = c("TC", "PTSD"))) %>%
+  mutate(change = (learn_2 - learn_1) / abs(learn_1) * 100,
+         Group  = factor(Group, levels = c("TC", "PTSD"))) %>%
+  filter(!is.na(change)) %>%
+  left_join(demo_covs, by = "Subject")
+
+# Group comparison of change (Welch t-test)
+t.test(change ~ Group, data = putam_change)
+
+# Same comparison with covariates
+anova(lm(change ~ Group, data = putam_change))
+
+# Within-group change vs. zero
+putam_change %>%
+  group_by(Group) %>%
+  summarise(mean_change = mean(change),
+            se          = sd(change) / sqrt(n()),
+            t           = t.test(change)$statistic,
+            p           = t.test(change)$p.value,
+            n           = n(),
+            .groups = "drop")
+```
+
+
+# RR putamen increase over time + behavior
+```{r}
+putam_change <- betas %>%
+  filter(roi == "putam", run %in% c("learn_1", "learn_2")) %>%
+  group_by(Subject, Group, run) %>%
+  summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  tidyr::pivot_wider(names_from = run, values_from = mean_beta) %>%
+  #mutate(putam_change = learn_2 - learn_1) %>%
+  mutate(putam_change = (learn_2 - learn_1) / abs(learn_1) * 100) %>%
+  filter(!is.na(putam_change)) %>%
+  select(Subject, Group, putam_change)
+  
+# ---- Remapping perseveration: responding with old mapping on remapped cues ---- #
+remap_index <- sr_merge.recode_opt %>%
+  filter(Study == study_include, Phase == 2, CueInfo == "rev",
+         !Subject %in% c("7015", "7021")) %>%
+  group_by(Subject) %>%
+  summarise(remap_persev = mean(orig_response, na.rm = TRUE), .groups = "drop")
+
+# ---- Deval ---- #
+deval_index <- sr_merge.recode_opt %>%
+  filter(Study == study_include, Phase == 3, Block == 2,
+         CueInfo == "deval", !Subject %in% c("7015", "7021")) %>%
+  group_by(Subject) %>%
+  summarise(deval_resp = mean(orig_response, na.rm = TRUE), .groups = "drop")
+
+# ---- Combine ---- #
+brain_behav <- putam_change %>%
+  inner_join(deval_index, by = "Subject") %>%
+  inner_join(remap_index, by = "Subject") %>%
+  mutate(Group = factor(Group, levels = c("TC", "PTSD")),
+         putam_change_z = as.numeric(scale(putam_change)))
+
+brain_behav <- brain_behav %>%
+  filter(Subject != "8034") #crazy value for percent change, can include for raw difference
+
+
+# ---- Model ---- #
+m_bb_remap <- lm(remap_persev ~ putam_change * Group, data = brain_behav)
+anova(m_bb_remap)
+
+m_bb_deval <- lm(deval_resp ~ putam_change_z * Group, data = brain_behav)
+anova(m_bb_deval)
+
+p_bb_remap <- ggplot(brain_behav, aes(x = putam_change, y = remap_persev)) +
+  geom_point(aes(fill = Group), shape = 21, color = "black", size = 1.5, alpha = 0.8) +
+  geom_smooth(aes(linetype = Group), method = "lm", se = TRUE, color = "black",
+              fill = "grey80", size = 0.5) +
+  scale_fill_manual(values = group_fill) +
+  theme_classic(base_size = axes_tick_size) +
+  theme(axis.title = element_text(size = axes_labels_size),
+        axis.text  = element_text(size = axes_tick_size)) +
+  labs(x = "Putamen response change (Late \u2212 Early)",
+       y = "Remapping perseveration")
+print(p_bb_remap)
 ```
 
 ## RR with Liz #1 caudate
@@ -2936,15 +3308,16 @@ ggplot(learn2_cond_sum, aes(x = group, y = mean, fill = roi)) +
 ## RR ant post putam stats
 ```{r}
 learn2_subj <- ant_post_putam_betas %>%
-  filter(run == "learn_2") %>%
-  group_by(subject, group, roi) %>%
+  #filter(run == "learn_2") %>%
+  group_by(subject, group, roi, run, condition) %>%
   summarise(beta = mean(mean_beta), .groups = "drop") %>%
-  mutate(subject = factor(subject))
+  mutate(subject = factor(subject),
+         run     = factor(run, levels = c("learn_1", "learn_2")))
 
-learn2_mod <- lmerTest::lmer(beta ~ group * roi + (1 | subject), data = learn2_subj)
+learn2_mod <- lmerTest::lmer(beta ~ group * roi * run * condition + (1 | subject), data = learn2_subj)
 anova(learn2_mod)   # Type III, Satterthwaite df
+emmeans(learn2_mod, pairwise ~ roi)
 ```
-
 
 ## RR ant post putam stats #2
 ```{r}
@@ -2955,6 +3328,209 @@ learn2_cond <- ant_post_putam_betas %>%
 
 learn2_cond_mod <- lmerTest::lmer(mean_beta ~ group * roi * condition + (1 | subject), data = learn2_cond)
 anova(learn2_cond_mod)
+```
+
+## RR antpost stats separate 
+```{r}
+ant_betas <- ant_post_putam_betas %>%
+  filter(roi == "Anterior") %>%
+  mutate(subject = factor(subject), run = factor(run))
+
+post_betas <- ant_post_putam_betas %>%
+  filter(roi == "Posterior") %>%
+  mutate(subject = factor(subject), run = factor(run))
+
+ant_mod <- lmerTest::lmer(mean_beta ~ group * run * condition + (1 | subject), data = ant_betas)
+anova(ant_mod)   # Type III, Satterthwaite df
+#emmeans(ant_mod, pairwise ~ group | run, adjust = "bonferroni")
+emmeans(ant_mod, pairwise ~ group, adjust = "bonferroni")
+emmeans(ant_mod, pairwise ~ condition | group, adjust = "bonferroni")
+
+
+post_mod <- lmerTest::lmer(mean_beta ~ group * run * condition  + (1 | subject), data = post_betas)
+anova(post_mod)   # Type III, Satterthwaite df
+emmeans(ant_mod, pairwise ~ run | group, adjust = "bonferroni")
+
+###############
+#group specific versions
+
+# Anterior
+ant_betas_tc <- ant_betas %>%
+  filter(group == "TC")
+
+ant_betas_ptsd <- ant_betas %>%
+  filter(group == "PTSD")
+
+ant_mod_tc <- lmerTest::lmer(mean_beta ~ run * condition + (1 | subject), data = ant_betas_tc)
+anova(ant_mod_tc)   # Type III, Satterthwaite df
+# condition~ trending
+
+ant_mod_ptsd <- lmerTest::lmer(mean_beta ~ run * condition + (1 | subject), data = ant_betas_ptsd)
+anova(ant_mod_ptsd)   # Type III, Satterthwaite df
+# run** and condition* for PTSD
+
+# Posterior
+post_betas_tc <- post_betas %>%
+  filter(group == "TC")
+
+post_betas_ptsd <- post_betas %>%
+  filter(group == "PTSD")
+
+post_mod_tc <- lmerTest::lmer(mean_beta ~ run * condition + (1 | subject), data = post_betas_tc)
+anova(post_mod_tc)   # Type III, Satterthwaite df
+#nothing
+
+post_mod_ptsd <- lmerTest::lmer(mean_beta ~ run * condition + (1 | subject), data = post_betas_ptsd)
+anova(post_mod_ptsd)   # Type III, Satterthwaite df
+# nothing
+
+```
+
+## RR antpost betas separate plots (ant)
+```{r}
+putam_plot_df <- ant_post_putam_betas %>%
+  mutate(
+    subject   = factor(subject),
+    resp_type = factor(if_else(condition == "nonopt", "Nonoptimal", "Optimal"),
+                       levels = c("Nonoptimal", "Optimal")),
+    learn_run = factor(if_else(run == "learn_1", "Early", "Late"),
+                       levels = c("Early", "Late"))
+  )
+
+putam_shared_ylim <- range(c(
+  ant_post_putam_betas %>%
+    filter(run %in% c("learn_1", "learn_2")) %>%
+    group_by(roi, group, subject, condition) %>%
+    summarise(m = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+    pull(m),
+  ant_post_putam_betas %>%
+    filter(run %in% c("learn_1", "learn_2")) %>%
+    group_by(roi, group, subject, run) %>%
+    summarise(m = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+    pull(m)
+), na.rm = TRUE)
+
+# (a) Anterior: response type
+ant_opt_nonopt_paired <- ant_post_putam_betas %>%
+  filter(roi == "Anterior") %>%
+  filter(run %in% c("learn_1", "learn_2")) %>%
+  group_by(group, subject, condition) %>%
+  summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  mutate(pe_label = factor(if_else(condition == "opt", "Optimal", "Nonoptimal"),
+                           levels = c("Nonoptimal", "Optimal")))
+
+p_ant_opt_nonopt <- ggplot(ant_opt_nonopt_paired, aes(x = pe_label, y = mean_beta)) +
+  geom_line(aes(group = subject), color = "grey50", alpha = 0.4, linewidth = 0.3) +
+  stat_summary(aes(fill = group), fun = mean, geom = "bar",
+               width = 0.8, color = "grey30", alpha = 0.3, linewidth = 0.2) +
+  stat_summary(fun.data = mean_se, geom = "errorbar",
+               color = "black", width = 0, linewidth = 1) +
+  facet_grid(. ~ group) +
+  scale_fill_manual(values = c("TC" = "white", "PTSD" = "grey30")) +
+  coord_cartesian(ylim = putam_shared_ylim) +
+  theme_classic(base_size = axes_tick_size) +
+  theme(axis.title = element_text(size = axes_labels_size),
+        axis.text  = element_text(size = axes_tick_size),
+        legend.title = element_text(size = axes_labels_size),
+        legend.text  = element_text(size = axes_tick_size),
+        legend.key.size = unit(0.3, "cm"),
+        strip.background = element_blank(),
+        strip.text = element_blank()) +
+  labs(x = "Response type", y = "Anterior putamen response", fill = "Group")
+print(p_ant_opt_nonopt)
+ggsave("betas_opt_nonopt_ant.pdf", p_ant_opt_nonopt, width = 8, height = 5, units = "cm")
+
+# (b) Anterior: learning run
+ant_learnrun_paired <- ant_post_putam_betas %>%
+  filter(roi == "Anterior") %>%
+  filter(run %in% c("learn_1", "learn_2")) %>%
+  group_by(group, subject, run) %>%
+  summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  mutate(run_label = factor(if_else(run == "learn_1", "Early", "Late"),
+                            levels = c("Early", "Late")))
+
+p_ant_learnrun <- ggplot(ant_learnrun_paired, aes(x = run_label, y = mean_beta)) +
+  geom_line(aes(group = subject), color = "grey50", alpha = 0.4, linewidth = 0.3) +
+  stat_summary(aes(fill = group), fun = mean, geom = "bar",
+               width = 0.8, color = "grey30", alpha = 0.3, linewidth = 0.2) +
+  stat_summary(fun.data = mean_se, geom = "errorbar",
+               color = "black", width = 0, linewidth = 1) +
+  facet_grid(. ~ group) +
+  scale_fill_manual(values = c("TC" = "white", "PTSD" = "grey30")) +
+  coord_cartesian(ylim = putam_shared_ylim) +
+  theme_classic(base_size = axes_tick_size) +
+  theme(axis.title = element_text(size = axes_labels_size),
+        axis.text  = element_text(size = axes_tick_size),
+        legend.title = element_text(size = axes_labels_size),
+        legend.text  = element_text(size = axes_tick_size),
+        legend.key.size = unit(0.3, "cm"),
+        strip.background = element_blank(),
+        strip.text = element_blank()) +
+  labs(x = "Learning run", y = "Anterior putamen response", fill = "Group")
+print(p_ant_learnrun)
+ggsave("betas_learnrun_ant.pdf", p_ant_learnrun, width = 8, height = 5, units = "cm")
+```
+
+```{r}
+# (a) Posterior: response type
+post_opt_nonopt_paired <- ant_post_putam_betas %>%
+  filter(roi == "Posterior") %>%
+  filter(run %in% c("learn_1", "learn_2")) %>%
+  group_by(group, subject, condition) %>%
+  summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  mutate(pe_label = factor(if_else(condition == "opt", "Optimal", "Nonoptimal"),
+                           levels = c("Nonoptimal", "Optimal")))
+
+p_post_opt_nonopt <- ggplot(post_opt_nonopt_paired, aes(x = pe_label, y = mean_beta)) +
+  geom_line(aes(group = subject), color = "grey50", alpha = 0.4, linewidth = 0.3) +
+  stat_summary(aes(fill = group), fun = mean, geom = "bar",
+               width = 0.8, color = "grey30", alpha = 0.3, linewidth = 0.2) +
+  stat_summary(fun.data = mean_se, geom = "errorbar",
+               color = "black", width = 0, linewidth = 1) +
+  facet_grid(. ~ group) +
+  scale_fill_manual(values = c("TC" = "white", "PTSD" = "grey30")) +
+  coord_cartesian(ylim = putam_shared_ylim) +
+  theme_classic(base_size = axes_tick_size) +
+  theme(axis.title = element_text(size = axes_labels_size),
+        axis.text  = element_text(size = axes_tick_size),
+        legend.title = element_text(size = axes_labels_size),
+        legend.text  = element_text(size = axes_tick_size),
+        legend.key.size = unit(0.3, "cm"),
+        strip.background = element_blank(),
+        strip.text = element_blank()) +
+  labs(x = "Response type", y = "Posterior putamen response", fill = "Group")
+print(p_post_opt_nonopt)
+ggsave("betas_opt_nonopt_post.pdf", p_post_opt_nonopt, width = 8, height = 5, units = "cm")
+
+# (b) Posterior: learning run
+post_learnrun_paired <- ant_post_putam_betas %>%
+  filter(roi == "Posterior") %>%
+  filter(run %in% c("learn_1", "learn_2")) %>%
+  group_by(group, subject, run) %>%
+  summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  mutate(run_label = factor(if_else(run == "learn_1", "Early", "Late"),
+                            levels = c("Early", "Late")))
+
+p_post_learnrun <- ggplot(post_learnrun_paired, aes(x = run_label, y = mean_beta)) +
+  geom_line(aes(group = subject), color = "grey50", alpha = 0.4, linewidth = 0.3) +
+  stat_summary(aes(fill = group), fun = mean, geom = "bar",
+               width = 0.8, color = "grey30", alpha = 0.3, linewidth = 0.2) +
+  stat_summary(fun.data = mean_se, geom = "errorbar",
+               color = "black", width = 0, linewidth = 1) +
+  facet_grid(. ~ group) +
+  scale_fill_manual(values = c("TC" = "white", "PTSD" = "grey30")) +
+  coord_cartesian(ylim = putam_shared_ylim) +
+  theme_classic(base_size = axes_tick_size) +
+  theme(axis.title = element_text(size = axes_labels_size),
+        axis.text  = element_text(size = axes_tick_size),
+        legend.title = element_text(size = axes_labels_size),
+        legend.text  = element_text(size = axes_tick_size),
+        legend.key.size = unit(0.3, "cm"),
+        strip.background = element_blank(),
+        strip.text = element_blank()) +
+  labs(x = "Learning run", y = "Posterior putamen response", fill = "Group")
+print(p_post_learnrun)
+ggsave("betas_learnrun_post.pdf", p_post_learnrun, width = 8, height = 5, units = "cm")
 ```
 
 ## RR new background connectivity with maintained response as continuous predictor
@@ -2973,7 +3549,8 @@ sr_rev_means <- sr_merge.recode_opt %>%
 # Fig 3A new: opt v nonopt by group
 ```{r}
 betas_opt_nonopt_paired <- betas %>%
-  filter(roi == "putam") %>%
+  #filter(roi == "putam") %>%
+  filter(roi == "caud") %>%
   filter(run %in% c("learn_1","learn_2")) %>%
   group_by(Group, Subject, pe) %>%
   summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
@@ -3104,6 +3681,114 @@ print(p_run_paired_shared)
 #ggsave("fig3b_run_paired_shared.pdf",p_run_paired_shared, width = 5, height = 5, units = "cm")
 
 ```
+
+## RR Late PTSD vs TC avg(opt,nonopt)
+```{r}
+betas_late_pe <- betas %>%
+  filter(roi == "putam") %>%
+  #filter(roi == "caud") %>%
+  #filter(run == "learn_2") %>%
+  filter(run == "learn_1") %>%
+  group_by(Group, Subject, pe) %>%
+  summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  mutate(pe_label = factor(case_when(pe == 1 ~ "Optimal",
+                                     pe == 2 ~ "Nonoptimal"),
+                           levels = c("Nonoptimal", "Optimal")),
+         Group = factor(Group, levels = c("TC", "PTSD")))
+
+p_late_pe <- ggplot(betas_late_pe, aes(x = pe_label, y = mean_beta)) +
+  stat_summary(aes(fill = Group), fun = mean, geom = "bar",
+               width = 0.8, color = "black", size = 0.3) +
+  geom_line(aes(group = Subject), color = "grey50", alpha = 0.4, size = 0.3) +
+  stat_summary(fun.data = mean_se, geom = "errorbar",
+               color = "black", width = 0, size = 1) +
+  scale_fill_manual(values = group_fill, guide = "none") +
+  facet_grid(. ~ Group) +
+  coord_cartesian(ylim = shared_ylim) +
+  theme_classic(base_size = axes_tick_size) +
+  theme(axis.title = element_text(size = axes_labels_size),
+        axis.text  = element_text(size = axes_tick_size),
+        strip.background = element_rect(fill = "white", color = "black")) +
+  labs(x = "Response type", y = "Early Putamen response")
+print(p_late_pe)
+
+```
+
+## RR proportion increase early-->late1
+```{r}
+betas_change <- betas_run_paired %>%
+  tidyr::pivot_wider(names_from = run, values_from = mean_beta) %>%
+  filter(!is.na(learn_1), !is.na(learn_2)) %>%
+  mutate(increase = learn_2 > learn_1)
+
+# Proportion of each group showing an increase from learn_1 to learn_2
+prop_tbl <- betas_change %>%
+  group_by(Group) %>%
+  summarise(n             = n(),
+            n_increase    = sum(increase),
+            prop_increase = mean(increase),
+            .groups = "drop")
+prop_tbl
+
+tab_increase <- table(betas_change$Group, betas_change$increase)
+tab_increase
+
+chisq.test(tab_increase)
+```
+
+
+## RR proportion increase early-->late2 (separately for opt and nonopt)
+```{r}
+betas_change_opt <- betas %>%
+  filter(roi == "putam") %>%
+  filter(pe == 1) %>%
+  filter(run %in% c("learn_1", "learn_2")) %>%
+  group_by(Group, Subject, run) %>%
+  summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  mutate(Group = factor(Group, levels = c("TC", "PTSD"))) %>%
+  tidyr::pivot_wider(names_from = run, values_from = mean_beta) %>%
+  filter(!is.na(learn_1), !is.na(learn_2)) %>%
+  mutate(increase = learn_2 > learn_1)
+
+prop_tbl_opt <- betas_change_opt %>%
+  group_by(Group) %>%
+  summarise(n             = n(),
+            n_increase    = sum(increase),
+            prop_increase = mean(increase),
+            .groups = "drop")
+prop_tbl_opt
+
+tab_increase_opt <- table(betas_change_opt$Group, betas_change_opt$increase)
+tab_increase_opt
+
+chisq.test(tab_increase_opt)
+
+
+betas_change_nonopt <- betas %>%
+  filter(roi == "putam") %>%
+  filter(pe == 2) %>%
+  filter(run %in% c("learn_1", "learn_2")) %>%
+  group_by(Group, Subject, run) %>%
+  summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  mutate(Group = factor(Group, levels = c("TC", "PTSD"))) %>%
+  tidyr::pivot_wider(names_from = run, values_from = mean_beta) %>%
+  filter(!is.na(learn_1), !is.na(learn_2)) %>%
+  mutate(increase = learn_2 > learn_1)
+
+prop_tbl_nonopt <- betas_change_nonopt %>%
+  group_by(Group) %>%
+  summarise(n             = n(),
+            n_increase    = sum(increase),
+            prop_increase = mean(increase),
+            .groups = "drop")
+prop_tbl_nonopt
+
+tab_increase_nonopt <- table(betas_change_nonopt$Group, betas_change_nonopt$increase)
+tab_increase_nonopt
+
+chisq.test(tab_increase_nonopt)
+```
+
 # Fig 3C: Betas and rev performance
 ```{r}
 # Inner join the dataframes and filter
@@ -3184,6 +3869,269 @@ p_betaL_revResp <- ggplot(plot_data, aes(x = mean_beta, y = orig_response, color
   labs(x = "Mean Beta", y = "Maintained response from learning")
 print(p_betaL_revResp)
 ```
+
+
+## RR halves (increase in putamen over time, more temporally resolved)
+```{r}
+# 1) load
+betas_halves <- read.csv(file.path(processed_betas_dir, "mean_betas_long_opt_nonopt_halves.csv"))
+
+# 2) renaming and adding columns
+pe_labels <- c("opt_first", "nonopt_first", "skip_first",
+               "opt_second", "nonopt_second", "skip_second")
+
+betas_halves <- betas_halves %>%
+  mutate(
+    half       = factor(if_else(pe <= 3, "first", "second"), levels = c("first", "second")),
+    pe         = factor(pe_labels[pe], levels = pe_labels),
+    trial_type = factor(sub("_.*", "", pe), levels = c("opt", "nonopt", "skip")),
+    group      = factor(if_else(substr(as.character(subject), 1, 1) == "8", "PTSD", "TC")), 
+    subject    = factor(subject),
+    run        = factor(run, levels = c("learn_1", "learn_2"))
+  )
+
+# 2) Add in new time variables
+betas_putam_halves <- betas_halves %>%
+  filter(roi == "putam") %>%
+  filter(trial_type != "skip") %>%
+  filter(trial_type %in% c("opt")) %>%
+  mutate(time_c = (as.integer(run) - 1) * 2 + as.integer(half) - 2.5) %>%
+  mutate(time_f = factor((as.integer(run) - 1) * 2 + as.integer(half), levels = 1:4,
+                         labels = c("L1_first", "L1_second", "L2_first", "L2_second")))
+
+# ------------ Stats on ALL learning -------------- #
+# model v1
+#model_putam_halves <- lmerTest::lmer(mean_beta ~ group * run * half * trial_type + (1 | subject),
+#                                     data = betas_putam_halves)
+#anova(model_putam_halves)
+model_putam_halves_opt <- lmerTest::lmer(mean_beta ~ group * run * half + (1 | subject),
+                                     data = betas_putam_halves)
+anova(model_putam_halves_opt)
+
+# model v2
+#model_putam_time <- lmerTest::lmer(mean_beta ~ group * time_c * trial_type + (1 + time_c | subject),
+#                                   data = betas_putam_halves)
+#anova(model_putam_time)
+model_putam_time_opt <- lmerTest::lmer(mean_beta ~ group * time_c + (1 + time_c | subject),
+                                   data = betas_putam_halves)
+anova(model_putam_time_opt)
+
+# model v3
+#model_putam_time_f <- lmerTest::lmer(mean_beta ~ group * time_f * trial_type + (1 | subject),
+#                                     data = betas_putam_halves)
+#anova(model_putam_time_f)
+model_putam_time_f_opt <- lmerTest::lmer(mean_beta ~ group * time_f + (1 | subject),
+                                     data = betas_putam_halves)
+anova(model_putam_time_f_opt)
+
+#####################################################################
+# --------------- stats: check first and last timepoints ----------------- 
+# reset df as you want it
+betas_putam_halves <- betas_halves %>%
+  filter(roi == "putam") %>%
+  filter(trial_type != "skip") %>%
+  #filter(trial_type %in% c("opt")) %>%
+  mutate(time_c = (as.integer(run) - 1) * 2 + as.integer(half) - 2.5) %>%
+  mutate(time_f = factor((as.integer(run) - 1) * 2 + as.integer(half), levels = 1:4,
+                         labels = c("L1_first", "L1_second", "L2_first", "L2_second")))
+
+
+# model v1 (factorial time)
+betas_putam_halves_FL_f <- betas_putam_halves %>%
+  filter(time_f %in% c("L1_first","L2_second"))
+
+model_putam_time_FL_f <- lmerTest::lmer(mean_beta ~ group * time_f * trial_type + (1 | subject),
+                                     data = betas_putam_halves_FL_f)
+anova(model_putam_time_FL_f)
+
+# model v2 (numeric time)
+betas_putam_halves_FL_c <- betas_putam_halves %>%
+  filter(time_c %in% c(-1.5, 1.5))
+
+#model_putam_time_c_FL <- lmerTest::lmer(mean_beta ~ group * time_c * trial_type + (1 | subject),
+#                                     data = betas_putam_halves)
+#anova(model_putam_time_c_FL)
+model_putam_time_FL_c <- lmerTest::lmer(mean_beta ~ group * time_c + (1 + time_c | subject),
+                                     data = betas_putam_halves_FL_c)
+anova(model_putam_time_FL_c)
+
+# t stat on difference:
+diff_dat_putam <- betas_putam_halves %>%
+  filter(time_f %in% c("L1_first", "L2_second")) %>%
+  group_by(subject, group, time_f) %>%
+  dplyr::summarise(beta = mean(mean_beta), .groups = "drop") %>%
+  tidyr::pivot_wider(names_from = time_f, values_from = beta) %>%
+  mutate(change = L2_second - L1_first) %>%
+  mutate(pct_change = (L2_second - L1_first) / L1_first * 100)
+
+# Within each group (paired, as a one-sample test on the change scores)
+t.test(diff_dat_putam$pct_change[diff_dat_putam$group == "PTSD"])
+t.test(diff_dat_putam$pct_change[diff_dat_putam$group == "TC"])
+
+# Between groups (Welch)
+t.test(pct_change ~ group, data = diff_dat_putam)
+
+```
+
+
+## RR halves plots
+```{r}
+plot_dat_putam_time <- betas_putam_halves %>%
+  filter(trial_type %in% c("opt")) %>%
+  group_by(subject, group, time_f) %>%
+  dplyr::summarise(mean_beta = mean(mean_beta), .groups = "drop") %>%
+  group_by(group, time_f) %>%
+  dplyr::summarise(m = mean(mean_beta), se = sd(mean_beta) / sqrt(n()), .groups = "drop")
+
+a <- ggplot(plot_dat_putam_time, aes(x = time_f, y = m, color = group, shape = group, group = group)) +
+  geom_hline(yintercept = 0, color = "grey85") +
+  geom_line(aes(linetype = group), position = position_dodge(0.15)) +
+  geom_errorbar(aes(ymin = m - se, ymax = m + se), width = 0.1, position = position_dodge(0.15)) +
+  geom_point(size = 3, position = position_dodge(0.15)) +
+  geom_vline(xintercept = 2.5, linetype = "dotted", color = "grey50") +
+  scale_color_manual(values = c(PTSD = "#D55E00", TC = "#0072B2")) +
+  labs(x = "Learning phase (run × half)", y = "Mean putamen beta (± SE)",
+       color = "Group", shape = "Group", linetype = "Group") +
+  theme_classic()
+a
+
+```
+
+## RR halves outliers
+```{r}
+outliers_beta <- betas_putam_halves %>%
+  mutate(time_f = factor((as.integer(run) - 1) * 2 + as.integer(half), levels = 1:4,
+                         labels = c("L1_first", "L1_second", "L2_first", "L2_second"))) %>%
+  group_by(group, time_f, trial_type) %>%
+  mutate(
+    z           = as.numeric(scale(mean_beta)),
+    q1          = quantile(mean_beta, 0.25),
+    q3          = quantile(mean_beta, 0.75),
+    iqr         = q3 - q1,
+    outlier_iqr = mean_beta < q1 - 1.5 * iqr | mean_beta > q3 + 1.5 * iqr,
+    outlier_z   = abs(z) > 3
+  ) %>%
+  ungroup()
+
+outliers_beta %>%
+  filter(outlier_iqr | outlier_z) %>%
+  select(subject, group, time_f, trial_type, mean_beta, z, outlier_iqr, outlier_z) %>%
+  arrange(subject)
+
+# Subjects flagged in more than one cell
+outliers_beta %>%
+  filter(outlier_iqr | outlier_z) %>%
+  dplyr::count(subject, group, sort = TRUE)
+
+ggplot(outliers_beta, aes(x = time_f, y = mean_beta, color = group, shape = group)) +
+  geom_hline(yintercept = 0, color = "grey85") +
+  geom_boxplot(aes(group = interaction(time_f, group)), outlier.shape = NA,
+               width = 0.5, position = position_dodge(0.6)) +
+  geom_point(position = position_jitterdodge(jitter.width = 0.1, dodge.width = 0.6), size = 1.8) +
+  geom_text(data = dplyr::filter(outliers_beta, outlier_iqr | outlier_z),
+            aes(label = subject), position = position_dodge(0.6),
+            vjust = -0.8, size = 2.8, show.legend = FALSE) +
+  scale_color_manual(values = c(PTSD = "#D55E00", TC = "#0072B2")) +
+  facet_wrap(~ trial_type) +
+  labs(x = NULL, y = "Mean putamen beta", color = "Group", shape = "Group") +
+  theme_classic()
+```
+## RR halves with removed outliers
+```{r}
+betas_putam_halves_clean <- outliers_beta %>%
+  group_by(group, time_f, trial_type) %>%
+  mutate(
+    med         = median(mean_beta),
+    mad_beta    = mad(mean_beta),          # scaled to be comparable to SD
+    outlier_mad = abs(mean_beta - med) > 3 * mad_beta
+  ) %>%
+  ungroup()
+  
+betas_putam_halves_clean <- betas_putam_halves_clean %>%
+  filter(!outlier_mad)
+
+# model v2 (clean)
+model_putam_time_opt_clean <- lmerTest::lmer(mean_beta ~ group * time_c * trial_type + (1 + time_c | subject),
+                                             data = betas_putam_halves_clean)
+anova(model_putam_time_opt_clean)
+
+# model v3 (clean)
+model_putam_time_f_opt_clean <- lmerTest::lmer(mean_beta ~ group * time_f * trial_type + (1 | subject),
+                                               data = betas_putam_halves_clean)
+anova(model_putam_time_f_opt_clean)
+  
+```
+
+## NCPTSD for Liz
+```{r}
+# Opt - NonOpt per subject, averaged across both learning runs
+putam_diff_all <- betas %>%
+  filter(roi == "putam") %>%
+  filter(run %in% c("learn_1", "learn_2")) %>%
+  group_by(Group, Subject, pe) %>%
+  summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = pe, values_from = mean_beta, names_prefix = "pe") %>%
+  mutate(opt_minus_nonopt = pe1 - pe2,
+         Group = factor(Group, levels = c("TC", "PTSD")))
+
+# Opt - NonOpt per subject, late learning only
+putam_diff_late <- betas %>%
+  filter(roi == "putam") %>%
+  filter(run == "learn_2") %>%
+  group_by(Group, Subject, pe) %>%
+  summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = pe, values_from = mean_beta, names_prefix = "pe") %>%
+  mutate(opt_minus_nonopt = pe1 - pe2,
+         Group = factor(Group, levels = c("TC", "PTSD")))
+
+p_putam_all <- ggplot(putam_diff_all, aes(x = "", y = opt_minus_nonopt)) +
+  stat_summary(fun = mean, geom = "bar", fill = "grey30", width = 0.9) +
+  geom_point(shape = 1, size = 1, color = "grey60", alpha = 0.6) +
+  stat_summary(fun.data = mean_se, geom = "errorbar",
+               color = "black", width = 0, linewidth = 0.4) +
+  theme_classic(base_size = axes_tick_size) +
+  theme(axis.title = element_text(size = axes_labels_size),
+        axis.text  = element_text(size = axes_tick_size),
+        axis.text.x = element_blank()) +
+  labs(x = NULL, y = "Putamen: Opt - NonOpt")
+
+p_putam_all #ggsave("ncptsd_1.pdf",p_putam_all, width = 6, height = 4, units = "cm")
+
+# plot2
+group_fill <- c("TC" = "white", "PTSD" = ptsd_col)
+group_line <- c("TC" = "black", "PTSD" = ptsd_col)
+
+putam_late <- betas %>%
+  filter(roi == "putam") %>%
+  filter(run == "learn_2") %>%
+  group_by(Group, Subject) %>%
+  summarise(avg_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  mutate(Group = factor(Group, levels = c("TC", "PTSD")))
+
+putam_late <- betas %>%
+  filter(roi == "putam") %>%
+  filter(run == "learn_2") %>%
+  group_by(Group, Subject) %>%
+  summarise(avg_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
+  mutate(Group = factor(Group, levels = c("TC", "PTSD")))
+
+p_putam_late <- ggplot(putam_late,
+                       aes(x = Group, y = avg_beta, fill = Group, color = Group)) +
+  stat_summary(fun = mean, geom = "bar", width = 0.9, linewidth = 0.4) +
+  geom_point(shape = 1, size = 2, alpha = 0.3,
+             position = position_jitter(width = 0.05, height = 0, seed = 1)) +
+  stat_summary(fun.data = mean_se, geom = "errorbar",
+               color = "black", width = 0, linewidth = 0.4) +
+  scale_fill_manual(values = group_fill) +
+  scale_color_manual(values = group_line) +
+  theme_classic(base_size = axes_tick_size) +
+  theme(axis.title = element_text(size = axes_labels_size),
+        axis.text  = element_text(size = axes_tick_size),
+        legend.position = "none") +
+  labs(x = NULL, y = "Putamen: Late learning")
+print(p_putam_late)ter
+```
+
 
 
 # --------------------------------------- Modeling params + behavior ----------------------------------------------#
@@ -3293,6 +4241,103 @@ getwd()
 #ggsave("fig4C_tc_beta.pdf",fig4C_tc_beta, width = 2.75, height = 3.4, units = "cm")
 #ggsave("fig4C_ptsd_p.pdf",fig4C_ptsd_p, width = 2.75, height = 3.4, units = "cm")
 #ggsave("fig4C_tc_p.pdf",fig4C_tc_p, width = 2.75, height = 3.4, units = "cm")
+
+```
+
+
+## RR moderation GLMs1 (with reversal and deval)
+```{r}
+# a_win x group
+mod_df <- params_behav_df %>%
+  mutate(Group = factor(Group, levels = c("TC", "PTSD")))
+
+# --------- win-stay_rev ~ alpha_win x group
+m_awin_ws <- lm(win_stay_rev ~ A_win * Group, data = mod_df)
+anova(m_awin_ws)                              # A_win:GroupPTSD = moderation test
+test(emtrends(m_awin_ws, ~ Group, var = "A_win"))     # simple slopes per group
+
+###################### BETAS #############################
+# ------ win-stay_rev ~ beta x group ---- #
+m_tau_ws <- lm(win_stay_rev ~ tau * Group, data = mod_df)
+anova(m_tau_ws)     
+test(emtrends(m_tau_ws, ~ Group, var = "tau"))
+
+# --------deval withhold ~ beta x group ---- #
+m_tau_wh <- lm(withhold_deval ~ tau * Group, data = mod_df)
+anova(m_tau_wh)      
+test(emtrends(m_tau_wh, ~ Group, var = "tau"))
+
+# ----- deval update ~ beta x group ---- #
+m_tau_upd <- lm(update_deval ~ tau * Group, data = mod_df)
+anova(m_tau_upd)    
+summary(m_tau_upd) 
+test(emtrends(m_tau_upd, ~ Group, var = "tau"))
+
+
+######################  #############################
+p1 <- lm(withhold_deval ~ p * Group, data = mod_df)
+anova(p1)
+test(emtrends(p1, ~ Group, var = "p"))
+
+p2 <- lm(update_deval ~ p * Group, data = mod_df)
+anova(p2)  
+test(emtrends(p2, ~ Group, var = "p"))
+
+p3 <- lm(win_stay_rev ~ p * Group, data = mod_df)
+anova(p3)  
+test(emtrends(p3, ~ Group, var = "p"))
+
+```
+
+## RR moderation GLMs1 (with learning)
+```{r}
+mtx_df <- mtx_df %>%
+  mutate(Group = factor(group, levels = c(0, 1), labels = c("TC", "PTSD")))
+
+# ---- A_win ---- #
+m_awin_opt <- lm(opt ~ A_win * Group, data = mtx_df)
+anova(m_awin_opt)
+test(emtrends(m_awin_opt, ~ 1, var = "A_win"))
+emtrends(m_awin_opt, ~ Group, var = "A_win")
+
+m_awin_ws <- lm(winstay ~ A_win * Group, data = mtx_df)
+anova(m_awin_ws)
+emtrends(m_awin_ws, ~ Group, var = "A_win")
+
+m_awin_sw <- lm(switch ~ A_win * Group, data = mtx_df)
+anova(m_awin_sw)
+test(emtrends(m_awin_sw, ~ Group, var = "A_win"))
+
+# ---- beta ---- #
+m_beta_opt <- lm(opt ~ beta * Group, data = mtx_df)
+anova(m_beta_opt)
+test(emtrends(m_beta_opt, ~ 1, var = "beta"))
+test(emtrends(m_beta_opt, ~ Group, var = "beta"))
+
+m_beta_ws <- lm(winstay ~ beta * Group, data = mtx_df)
+anova(m_beta_ws)
+test(emtrends(m_beta_ws, ~ Group, var = "beta"))
+
+m_beta_sw <- lm(switch ~ beta * Group, data = mtx_df)
+anova(m_beta_sw)
+test(emtrends(m_beta_sw, ~ Group, var = "beta"))
+
+# ---- p ---- #
+m_p_opt <- lm(opt ~ p * Group, data = mtx_df)
+anova(m_p_opt)
+test(emtrends(m_p_opt, ~ Group, var = "p"))
+
+m_p_ws <- lm(winstay ~ p * Group, data = mtx_df)
+anova(m_p_ws)
+test(emtrends(m_p_ws, ~ Group, var = "p"))
+
+m_p_sw <- lm(switch ~ p * Group, data = mtx_df)
+anova(m_p_sw)
+test(emtrends(m_p_sw, ~ 1, var = "p"))
+test(emtrends(m_p_sw, ~ Group, var = "p"))
+
+
+
 
 ```
 
