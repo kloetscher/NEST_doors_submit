@@ -1,4 +1,4 @@
-Subject,crit_A,crit_B,crit_C,crit_D,crit_E,crit_F,crit_G,total_bcde
+"Subject","crit_A","crit_B","crit_C","crit_D","crit_E","crit_F","crit_G","total_bcde"
 7001,1,1,1,0,2,1,0,4
 7002,1,1,0,1,1,0,0,3
 7004,1,0,0,0,2,0,0,2
@@ -6,8 +6,6 @@ Subject,crit_A,crit_B,crit_C,crit_D,crit_E,crit_F,crit_G,total_bcde
 7006,1,1,0,4,1,1,1,6
 7008,2,0,0,0,0,0,0,0
 7009,1,0,0,0,1,0,0,1
-7009,1,0,0,0,0,0,0,0
-7010,1,1,0,0,0,0,0,1
 7010,1,1,0,0,0,0,0,1
 7012,1,0,1,1,1,0,0,3
 7013,2,2,0,0,0,0,0,2
