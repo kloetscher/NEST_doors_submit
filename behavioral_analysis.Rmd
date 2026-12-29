@@ -985,11 +985,7 @@ rev_cue_only <- sr_merge.recode_opt %>%
   mutate(CuePres_s = as.numeric(scale(CuePres)))
 
 
-#rev_learn_model_lmer <- lmerTest::lmer(opt_response ~ Group * Phase * CuePres + (1 | Subject), data = rev_cue_only)
-#rev_learn_model_lmer <- lmerTest::lmer(opt_response ~ Group * Phase * CuePres_s + (1 + Phase | Subject), data = rev_cue_only)
-rev_learn_model_lmer <- lmerTest::lmer(opt_response ~ Group * Phase * CuePres_s + (1 | Subject) + (1 | Phase), data = rev_cue_only)
-#rev_learn_model_lme <- lme(opt_response ~ , PhGroup * Phase * CuePres, random = ~1|Subject, data = rev_cue_only)
-
+rev_learn_model_lmer <- lmerTest::lmer(opt_response ~ Group * Phase * CuePres + (1 | Subject), data = rev_cue_only)
 anova(rev_learn_model_lmer)
 emmeans(rev_learn_model_lmer, pairwise ~ Phase|Group)
 ```
@@ -1035,7 +1031,7 @@ print(pcl_cors_tc)
 print(pclE_cors_tc)
 ```
 
-## Supp 5A&B
+## Supp 6A&B
 ```{r}
 # ---- Prep long df ---- #
 pcl_scatter_df <- behav_vars_summary_join %>%
@@ -1616,8 +1612,7 @@ anova(model_betas_putam_lmer_tc)
 # Fig 3A new: opt v nonopt by group
 ```{r}
 betas_opt_nonopt_paired <- betas %>%
-  #filter(roi == "putam") %>%
-  filter(roi == "caud") %>%
+  filter(roi == "putam") %>%
   filter(run %in% c("learn_1","learn_2")) %>%
   group_by(Group, Subject, pe) %>%
   summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop") %>%
@@ -1652,7 +1647,6 @@ run2_col <- "mediumturquoise"  # learn_2
 
 # Figure 2: learn_1 vs learn_2 (paired, by subject)
 betas_run_paired <- betas %>%
-  #filter(roi == "caud") %>%
   filter(roi == "putam") %>%
   #filter(pe == 1) %>%
   filter(run %in% c("learn_1","learn_2")) %>%
@@ -1680,7 +1674,6 @@ print(p_run_paired)
 # ---- Stats ---- #
 paired_tests <- betas %>%
   filter(roi == "putam") %>%
-  #filter(pe == 1) %>%
   filter(run %in% c("learn_1", "learn_2")) %>%
   group_by(Group, Subject, run) %>%
   summarise(mean_beta = mean(mean_beta, na.rm = TRUE),
@@ -1746,6 +1739,57 @@ print(p_run_paired_shared)
 
 ```
 
+# Fig 3C: Betas and rev performance
+```{r}
+# Inner join the dataframes and filter
+behav_data <- sr_merge.recode_opt %>%
+  filter(Study == study_include) %>%
+  filter(Phase == 2) %>%
+  filter(Block > 8) %>%
+  filter(CueInfo == "rev") %>%
+  group_by(Subject, Group) %>%
+  summarise(orig_response = mean(orig_response, na.rm = TRUE), .groups = "drop")
+
+# Filter and summarize beta data
+beta_data <- betas %>%
+  filter(pe == 1) %>% 
+  filter(roi == "putam") %>%
+  filter(run == "learn_2") %>%
+  #filter(run %in% c("learn_1","learn_2")) %>%
+  group_by(Subject) %>%
+  summarise(mean_beta = mean(mean_beta, na.rm = TRUE), .groups = "drop")
+
+# Join the two datasets
+plot_data <- behav_data %>%
+  inner_join(beta_data, by = "Subject")
+
+# Plot
+p_betaL_revResp <- ggplot(plot_data, aes(x = mean_beta, y = orig_response)) +
+  geom_point(aes(shape = Group, fill = Group), color = rev_col, size = 1, alpha = 0.8, stroke = 0.5) +
+  geom_smooth(method = "lm", se = TRUE, alpha = 0.3, color = rev_col, fill = rev_col) +
+  scale_shape_manual(values = c(TC = 21, PTSD = 19)) +
+  scale_fill_manual(values = c(TC = "white", PTSD = rev_col)) +
+  scale_y_continuous(labels = scales::percent) +
+  theme_classic(base_size = axes_tick_size) +
+  theme(axis.title = element_text(size = axes_labels_size), 
+        axis.text = element_text(size = axes_tick_size)) +
+  labs(x = "Mean Beta", y = "Maintained response from learning")
+print(p_betaL_revResp)
+
+#ggsave("fig3C_betas_revResp.pdf",p_betaL_revResp, width = 7, height = 5, units = "cm")
+
+# linear model
+model <- lm(orig_response ~ mean_beta * Group, data = plot_data)
+#model <- lm(orig_response ~ mean_beta, data = plot_data)
+anova(model)
+
+# bi-variate corrs:
+ct_all <- cor.test(plot_data$mean_beta, plot_data$orig_response)
+cat("Overall: r =", round(ct_all$estimate, 3),
+    ", p =", round(ct_all$p.value, 3),
+    ", df =", ct_all$parameter, "\n")
+
+```
 
 # --------------------------------------- Modeling params + behavior ----------------------------------------------#
 
